@@ -2,6 +2,11 @@ export class AddressSearchEngineOptimized {
   private addresses: string[] = [];
   private index: Map<string, Uint16Array> = new Map();
 
+  // Pre-allocated shared buffers to reduce GC during intersection
+  private sharedBuffer1: Uint16Array = new Uint16Array(100000);
+  private sharedBuffer2: Uint16Array = new Uint16Array(100000);
+  private useShared1: boolean = true;
+
   constructor(content: string) {
     this.preprocess(content);
   }
@@ -56,27 +61,69 @@ export class AddressSearchEngineOptimized {
     return results;
   }
 
-  private intersectSortedUint16(arr1: Uint16Array, arr2: Uint16Array): Uint16Array {
-    const maxLen = Math.min(arr1.length, arr2.length);
-    const temp = new Uint16Array(maxLen);
-    let i = 0,
-      j = 0,
-      k = 0;
-    const len1 = arr1.length,
-      len2 = arr2.length;
-
-    while (i < len1 && j < len2) {
-      const val1 = arr1[i],
-        val2 = arr2[j];
-      if (val1 < val2) i++;
-      else if (val1 > val2) j++;
-      else {
-        temp[k++] = val1;
-        i++;
-        j++;
-      }
+  private binarySearch(arr: Uint16Array, target: number, low: number, high: number): number {
+    let l = low,
+      h = high;
+    while (l <= h) {
+      const mid = (l + h) >>> 1;
+      const midVal = arr[mid];
+      if (midVal < target) l = mid + 1;
+      else if (midVal > target) h = mid - 1;
+      else return mid;
     }
-    return temp.slice(0, k);
+    return -(l + 1);
+  }
+
+  private intersectSortedUint16(arr1: Uint16Array, arr2: Uint16Array): Uint16Array {
+    let a = arr1,
+      b = arr2;
+    if (a.length > b.length) {
+      a = arr2;
+      b = arr1;
+    }
+
+    const len1 = a.length,
+      len2 = b.length;
+    if (len1 === 0 || len2 === 0) return new Uint16Array(0);
+
+    const temp = this.useShared1 ? this.sharedBuffer1 : this.sharedBuffer2;
+    this.useShared1 = !this.useShared1;
+
+    // Use two pointers if length difference is small
+    if (len2 / len1 < 50) {
+      let i = 0,
+        j = 0,
+        k = 0;
+      while (i < len1 && j < len2) {
+        const val1 = a[i],
+          val2 = b[j];
+        if (val1 < val2) i++;
+        else if (val1 > val2) j++;
+        else {
+          temp[k++] = val1;
+          i++;
+          j++;
+        }
+      }
+      return temp.subarray(0, k);
+    }
+
+    // Use binary search (galloping) if length difference is large
+    let k = 0;
+    let lastMatchedJ = 0;
+
+    for (let i = 0; i < len1; i++) {
+      const target = a[i];
+      const idx = this.binarySearch(b, target, lastMatchedJ, len2 - 1);
+      if (idx >= 0) {
+        temp[k++] = target;
+        lastMatchedJ = idx + 1;
+      } else {
+        lastMatchedJ = -(idx + 1);
+      }
+      if (lastMatchedJ >= len2) break;
+    }
+    return temp.subarray(0, k);
   }
 
   private isSubsequence(text: string, query: string): boolean {
